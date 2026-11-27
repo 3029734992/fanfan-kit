@@ -258,6 +258,10 @@ namespace ClassLock
                 }
                 RunCmd("netsh", "advfirewall firewall delete rule name=\"" + Cfg.FwRuleName + "\"");
 
+                // 先把系统代理还原，否则卸载后本机可能上不了网
+                try { SysProxy.Disable(); } catch { }
+                try { if (File.Exists(Cfg.LimitFlagFile)) File.Delete(Cfg.LimitFlagFile); } catch { }
+
                 // 反复清理，防止看护进程把主进程又拉起来
                 for (int i = 0; i < 4; i++)
                 {
@@ -390,11 +394,14 @@ namespace ClassLock
         readonly AnchorForm anchor = new AnchorForm();
         readonly Overlay overlay = new Overlay();
         readonly HookMgr hooks;
+        readonly WebLimit webLimit = new WebLimit();
         readonly int uiThreadId;
         TcpListener listener;
         Thread acceptThread;
         System.Threading.Timer healthTimer;
+        System.Threading.Timer enforceTimer;
         string state = Cfg.StateFree;
+        volatile bool limitOn;
 
         public StudentApp(string initialState)
         {
@@ -402,7 +409,7 @@ namespace ClassLock
             IntPtr forceHandle = anchor.Handle;   // 强制建出句柄，保证可以跨线程调度到 UI 线程
 
             hooks = new HookMgr(anchor);
-            hooks.EmergencyUnlock = delegate { PostToUi(delegate { ApplyState(Cfg.StateFree); }); };
+            hooks.EmergencyUnlock = delegate { PostToUi(delegate { ClearLimit(); ApplyState(Cfg.StateFree); }); };
 
             StartListener();
 
@@ -410,6 +417,32 @@ namespace ClassLock
             healthTimer = new System.Threading.Timer(HealthCheck, null, 5000, 5000);
 
             ApplyState(initialState == Cfg.StateLock || initialState == Cfg.StateBlack ? initialState : Cfg.StateFree);
+
+            RestoreLimit();                       // 上次是限制状态的话，重启后自动恢复
+            enforceTimer = new System.Threading.Timer(EnforceTimer, null, 4000, 3000);
+        }
+
+        /// <summary>每 3 秒把系统代理强制指回本机，防止学生自己改掉代理绕过限制</summary>
+        void EnforceTimer(object o)
+        {
+            try
+            {
+                if (!limitOn) return;
+                if (!webLimit.Running) webLimit.Start();
+                SysProxy.Enable(Cfg.ProxyPort);
+            }
+            catch (Exception ex) { Cfg.LogError(ex); }
+        }
+
+        void RestoreLimit()
+        {
+            try
+            {
+                if (!File.Exists(Cfg.LimitFlagFile)) return;
+                string raw = File.Exists(Cfg.WhitelistFile) ? File.ReadAllText(Cfg.WhitelistFile) : "";
+                ApplyLimit(Cfg.ParseDomains(raw));
+            }
+            catch (Exception ex) { Cfg.LogError(ex); }
         }
 
         void StartListener()
@@ -482,11 +515,53 @@ namespace ClassLock
             if (!string.Equals(parts[1], Cfg.ReadRoom(), StringComparison.OrdinalIgnoreCase)) return "ERR|room";
 
             string cmd = parts[2].ToUpperInvariant();
-            if (cmd == "PING") return "OK|" + Cfg.HostName() + "|" + Cfg.UserName() + "|" + StateText();
+            if (cmd == "PING") return "OK|" + Cfg.HostName() + "|" + Cfg.UserName() + "|" + StateText() + "|" + (limitOn ? "限网" : "");
             if (cmd == "BLACK") { InvokeUi(delegate { ApplyState(Cfg.StateBlack); }); return "OK|" + StateText(); }
             if (cmd == "LOCK") { InvokeUi(delegate { ApplyState(Cfg.StateLock); }); return "OK|" + StateText(); }
             if (cmd == "UNLOCK") { InvokeUi(delegate { ApplyState(Cfg.StateFree); }); return "OK|" + StateText(); }
+
+            // 网页白名单限制：LIMIT 域名1,域名2...
+            if (cmd == "LIMIT")
+            {
+                string payload = parts.Length > 3 ? string.Join(" ", parts, 3, parts.Length - 3) : "";
+                List<string> hosts = Cfg.ParseDomains(payload);
+                InvokeUi(delegate { ApplyLimit(hosts); });
+                return "OK|已限制" + (hosts.Count == 0 ? "（全部禁止）" : "（" + hosts.Count + "个域名）");
+            }
+            if (cmd == "NOWEB")
+            {
+                InvokeUi(delegate { ClearLimit(); });
+                return "OK|已解除限制";
+            }
             return "ERR|unknown";
+        }
+
+        // ---------- 网页白名单限制 ----------
+        void ApplyLimit(List<string> hosts)
+        {
+            try
+            {
+                Cfg.EnsureDir(Cfg.StateDir);
+                File.WriteAllText(Cfg.WhitelistFile, string.Join("\r\n", hosts.ToArray()));
+                File.WriteAllText(Cfg.LimitFlagFile, "1");
+                webLimit.SetWhitelist(hosts);
+                webLimit.Start();
+                SysProxy.Enable(Cfg.ProxyPort);
+                limitOn = true;
+            }
+            catch (Exception ex) { Cfg.LogError(ex); }
+        }
+
+        void ClearLimit()
+        {
+            try
+            {
+                limitOn = false;
+                webLimit.Stop();
+                SysProxy.Disable();
+                try { if (File.Exists(Cfg.LimitFlagFile)) File.Delete(Cfg.LimitFlagFile); } catch { }
+            }
+            catch (Exception ex) { Cfg.LogError(ex); }
         }
 
         string StateText()
@@ -560,6 +635,8 @@ namespace ClassLock
         {
             try { hooks.Stop(); } catch { }
             try { overlay.Hide(); } catch { }
+            try { if (enforceTimer != null) enforceTimer.Dispose(); } catch { }
+            try { ClearLimit(); } catch { }      // 退出时把系统代理还原，避免断网
             try { listener.Stop(); } catch { }
             base.Dispose(disposing);
         }

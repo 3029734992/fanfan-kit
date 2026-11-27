@@ -9,7 +9,7 @@
 
 | 工具 | 说明 | 下载 |
 |---|---|---|
-| [classroom-control](./classroom-control/) | 教室电脑远程控制 —— 一键黑屏 / 锁屏 / 解除 | [v1.0](../../releases/) |
+| [classroom-control](./classroom-control/) | 教室电脑远程控制 —— 一键黑屏 / 锁屏 / 解除 / 限制上网 | [v1.1](../../releases/) |
 
 > 更多工具陆续加入…有想要的可以提 [Issue](../../issues)。
 

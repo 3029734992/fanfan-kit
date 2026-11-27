@@ -14,6 +14,7 @@ namespace ClassLock
     public static class Cfg
     {
         public const int Port = 19527;                 // 学生端监听端口
+        public const int ProxyPort = 19528;            // 学生端本地网页代理端口（白名单限制用）
         public const string Token = "CLK-2f9a7b41";    // 通信口令，防止别人乱发指令
         public const int ConnectTimeoutMs = 1000;      // 连接超时
         public const int IoTimeoutMs = 2500;           // 读写超时
@@ -49,6 +50,56 @@ namespace ClassLock
         public static string InstalledExe { get { return Path.Combine(InstallDir, "Student.exe"); } }
         public static string StateFile { get { return Path.Combine(StateDir, "state.txt"); } }
         public static string RoomFile { get { return Path.Combine(InstallDir, "room.txt"); } }
+        public static string WhitelistFile { get { return Path.Combine(StateDir, "whitelist.txt"); } }
+        public static string LimitFlagFile { get { return Path.Combine(StateDir, "limit.flag"); } }
+
+        /// <summary>把一行/多行文字解析成域名列表：去协议头、路径、端口，去重</summary>
+        public static List<string> ParseDomains(string raw)
+        {
+            List<string> r = new List<string>();
+            if (string.IsNullOrEmpty(raw)) return r;
+
+            string[] parts = raw.Split(
+                new char[] { ',', '，', ';', '；', ' ', '\t', '\r', '\n' },
+                StringSplitOptions.RemoveEmptyEntries);
+            foreach (string p0 in parts)
+            {
+                string p = p0.Trim().ToLowerInvariant();
+                if (p.Length == 0) continue;
+                if (p.StartsWith("http://")) p = p.Substring(7);
+                else if (p.StartsWith("https://")) p = p.Substring(8);
+                int slash = p.IndexOf('/');
+                if (slash >= 0) p = p.Substring(0, slash);
+                if (p.StartsWith("*.")) p = p.Substring(2);
+                int colon = p.IndexOf(':');
+                if (colon > 0) p = p.Substring(0, colon);
+                p = p.Trim();
+                if (p.Length == 0) continue;
+                if (!r.Contains(p)) r.Add(p);
+            }
+            return r;
+        }
+
+        /// <summary>域名是否在白名单内（域名本身 + 所有子域名）</summary>
+        public static bool MatchHost(string host, List<string> list)
+        {
+            if (string.IsNullOrEmpty(host)) return false;
+            host = host.Trim().ToLowerInvariant();
+            int colon = host.IndexOf(':');
+            if (colon > 0) host = host.Substring(0, colon);
+
+            if (host == "localhost" || host == "127.0.0.1") return true;   // 本机永远放行
+            if (list == null) return false;
+
+            for (int i = 0; i < list.Count; i++)
+            {
+                string e = list[i];
+                if (string.IsNullOrEmpty(e)) continue;
+                if (host == e) return true;
+                if (host.EndsWith("." + e, StringComparison.Ordinal)) return true;
+            }
+            return false;
+        }
 
         /// <summary>读取本机（学生端）所属教室组号；没设置时用默认组号</summary>
         public static string ReadRoom()

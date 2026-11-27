@@ -30,7 +30,7 @@ Write-Host "==> 编译 ClassroomControl.exe（教师端 + 学生端 统一入口
     "/out:`"$outExe`"" `
     "/win32icon:`"$icon`"" `
     "/win32manifest:`"$src\Student.manifest`"" `
-    "$src\AssemblyInfo.cs" "$src\Common.cs" "$src\Student.cs" "$src\Teacher.cs" "$src\UnifiedLauncher.cs"
+    "$src\AssemblyInfo.cs" "$src\Common.cs" "$src\WebLimit.cs" "$src\Student.cs" "$src\Teacher.cs" "$src\UnifiedLauncher.cs"
 if ($LASTEXITCODE -ne 0) { throw "编译失败" }
 
 Write-Host ""
@@ -41,6 +41,12 @@ $iconIcoPath = Join-Path $root "appicon.ico"
 $iconPngPath = Join-Path $root "appicon.png"
 if (Test-Path -LiteralPath $iconIcoPath) { Copy-Item -LiteralPath $iconIcoPath -Destination $dist -Force }
 if (Test-Path -LiteralPath $iconPngPath) { Copy-Item -LiteralPath $iconPngPath -Destination $dist -Force }
+
+# 复制文档到发布目录
+$readmePath = Join-Path $root "README.md"
+$manualPath = Join-Path $root "使用说明.txt"
+if (Test-Path -LiteralPath $readmePath) { Copy-Item -LiteralPath $readmePath -Destination $dist -Force }
+if (Test-Path -LiteralPath $manualPath) { Copy-Item -LiteralPath $manualPath -Destination $dist -Force }
 
 Write-Host "==> 输出目录：$dist"
 Get-ChildItem $dist | Select-Object Name, Length | Format-Table -AutoSize

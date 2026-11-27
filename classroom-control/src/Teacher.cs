@@ -37,12 +37,15 @@ namespace ClassLock
         TextBox roomBox;
         Button btnScan, btnAdd, btnDel, btnAll, btnNone, btnTest, btnHelp;
         Button btnBlack, btnLock, btnUnlock;
+        Button btnLimit, btnUnlimit;
+        TextBox whiteBox;
         ContextMenuStrip menu;
 
         bool scanning;
 
         string StorePath { get { return Path.Combine(Application.StartupPath, "students.txt"); } }
         string RoomStorePath { get { return Path.Combine(Application.StartupPath, "room.txt"); } }
+        string WhiteStorePath { get { return Path.Combine(Application.StartupPath, "whitelist.txt"); } }
 
         /// <summary>当前教室组号（教师端要和学生端一致才能控制）</summary>
         string CurrentRoom() { return Cfg.NormalizeRoom(roomBox.Text); }
@@ -79,7 +82,7 @@ namespace ClassLock
             // ---------- 顶部按钮区 ----------
             top = new Panel();
             top.Location = new Point(4, 4);
-            top.Size = new Size(992, 84);
+            top.Size = new Size(992, 134);
             top.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
 
             btnScan = MakeButton(top, 10, 10, 110, 28, "扫描局域网", delegate { ScanNetwork(); });
@@ -139,10 +142,43 @@ namespace ClassLock
             lblRoomTip.ForeColor = Color.DimGray;
             top.Controls.Add(lblRoomTip);
 
+            // ---------- 网页白名单 ----------
+            Label lblWhite = new Label();
+            lblWhite.AutoSize = false;
+            lblWhite.Location = new Point(10, 88);
+            lblWhite.Size = new Size(80, 22);
+            lblWhite.Text = "网页白名单：";
+            lblWhite.ForeColor = Color.DimGray;
+            top.Controls.Add(lblWhite);
+
+            whiteBox = new TextBox();
+            whiteBox.Location = new Point(94, 84);
+            whiteBox.Size = new Size(420, 42);
+            whiteBox.Multiline = true;
+            whiteBox.ScrollBars = ScrollBars.Vertical;
+            whiteBox.Font = new Font("Consolas", 9F);
+            whiteBox.Text = LoadWhitelist();
+            top.Controls.Add(whiteBox);
+
+            btnLimit = MakeButton(top, 524, 88, 110, 30, "限制上网", delegate { ApplyLimitToChecked(); });
+            btnUnlimit = MakeButton(top, 642, 88, 110, 30, "解除限制", delegate { RunOnChecked("NOWEB"); });
+            btnLimit.Font = new Font("微软雅黑", 9.5F, FontStyle.Bold);
+            btnUnlimit.Font = new Font("微软雅黑", 9.5F, FontStyle.Bold);
+            btnLimit.ForeColor = Color.FromArgb(180, 30, 30);
+            btnUnlimit.ForeColor = Color.FromArgb(20, 110, 40);
+
+            Label lblWhiteTip = new Label();
+            lblWhiteTip.AutoSize = false;
+            lblWhiteTip.Location = new Point(760, 86);
+            lblWhiteTip.Size = new Size(226, 40);
+            lblWhiteTip.Text = "每行一个网址，自动包含子域名\r\n（只限制浏览器访问）";
+            lblWhiteTip.ForeColor = Color.DimGray;
+            top.Controls.Add(lblWhiteTip);
+
             // ---------- 列表 ----------
             list = new ListView();
-            list.Location = new Point(4, 92);
-            list.Size = new Size(992, 396);
+            list.Location = new Point(4, 142);
+            list.Size = new Size(992, 346);
             list.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
             list.View = View.Details;
             list.CheckBoxes = true;
@@ -161,6 +197,9 @@ namespace ClassLock
             menu.Items.Add("黑屏", null, delegate { RunOnItems(SelectedItems(), "BLACK"); });
             menu.Items.Add("锁屏", null, delegate { RunOnItems(SelectedItems(), "LOCK"); });
             menu.Items.Add("解除", null, delegate { RunOnItems(SelectedItems(), "UNLOCK"); });
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("限制上网", null, delegate { LimitOn(SelectedItems()); });
+            menu.Items.Add("解除限制", null, delegate { RunOnItems(SelectedItems(), "NOWEB"); });
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("测试连接", null, delegate { RunOnItems(SelectedItems(), "PING"); });
             menu.Items.Add("删除", null, delegate { DeleteSelected(); });
@@ -192,7 +231,7 @@ namespace ClassLock
                 Log("就绪。本机 IP：" + Cfg.LocalIpText());
                 Log("当前教室组号：" + CurrentRoom() + "（教师端与学生端必须一致，否则扫描不到、也控制不了）");
             };
-            FormClosing += delegate { SaveList(); SaveRoom(); };
+            FormClosing += delegate { SaveList(); SaveRoom(); SaveWhitelist(); };
         }
 
         Button MakeButton(Control parent, int x, int y, int w, int h, string text, EventHandler onClick)
@@ -331,8 +370,9 @@ namespace ClassLock
                                 string[] p = Wire.Split(r);
                                 if (p.Length >= 4 && p[0] == "OK")
                                 {
+                                    string st = (p.Length >= 5 && p[4] == "限网") ? p[3] + "·限网" : p[3];
                                     Interlocked.Increment(ref found);
-                                    OnUi(delegate { AddOrUpdate(ip, p[1], p[2], p[3], true, "在线 " + DateTime.Now.ToString("HH:mm:ss")); });
+                                    OnUi(delegate { AddOrUpdate(ip, p[1], p[2], st, true, "在线 " + DateTime.Now.ToString("HH:mm:ss")); });
                                 }
                             }
                             catch { }
@@ -349,6 +389,47 @@ namespace ClassLock
                     scanning = false;
                 });
             });
+        }
+
+        // =================================================================
+        //  网页白名单
+        // =================================================================
+        void SaveWhitelist()
+        {
+            try { File.WriteAllText(WhiteStorePath, whiteBox.Text); }
+            catch { }
+        }
+
+        string LoadWhitelist()
+        {
+            try
+            {
+                if (File.Exists(WhiteStorePath)) return File.ReadAllText(WhiteStorePath).Trim();
+            }
+            catch { }
+            return "";
+        }
+
+        void ApplyLimitToChecked()
+        {
+            LimitOn(CheckedItems());
+        }
+
+        void LimitOn(List<ListViewItem> targets)
+        {
+            if (targets == null || targets.Count == 0) { Log("请先选中或勾选电脑。"); return; }
+
+            List<string> hosts = Cfg.ParseDomains(whiteBox.Text);
+            if (hosts.Count == 0)
+            {
+                DialogResult dr = MessageBox.Show(this,
+                    "白名单是空的。启用后将禁止学生机打开任何网站（本机除外）。\r\n\r\n确定要继续吗？",
+                    "限制上网", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+                if (dr != DialogResult.Yes) return;
+            }
+
+            SaveWhitelist();
+            RunOnItems(targets, "LIMIT" + (hosts.Count > 0 ? " " + string.Join(",", hosts.ToArray()) : ""));
         }
 
         // =================================================================
@@ -430,6 +511,8 @@ namespace ClassLock
 
         static string ActionName(string cmd)
         {
+            if (cmd.StartsWith("LIMIT")) return "限制上网";
+            if (cmd.StartsWith("NOWEB")) return "解除限制";
             if (cmd == "BLACK") return "黑屏";
             if (cmd == "LOCK") return "锁屏";
             if (cmd == "UNLOCK") return "解除";
@@ -482,6 +565,8 @@ namespace ClassLock
             btnLock.Enabled = !busy;
             btnUnlock.Enabled = !busy;
             btnTest.Enabled = !busy;
+            btnLimit.Enabled = !busy;
+            btnUnlimit.Enabled = !busy;
         }
 
         void OnUi(MethodInvoker m)
@@ -533,8 +618,20 @@ namespace ClassLock
                 "黑屏 = 屏幕全黑并显示「老师提醒你上课认真听讲哦」，鼠标键盘还能动；\r\n" +
                 "锁屏 = 屏幕全黑 + 屏蔽鼠标键盘（学生完全无法操作）。\r\n" +
                 "\r\n" +
+                "【网页白名单（限制上网）】\r\n" +
+                "1. 在“网页白名单”框里填允许打开的网址，每行一个，例如：\r\n" +
+                "       www.baidu.com\r\n" +
+                "       ketang.xx.com\r\n" +
+                "   填 xxx.com 会自动放行它本身和所有子域名；也可以直接粘完整网址，程序会自动截取域名。\r\n" +
+                "2. 勾选学生机，点“限制上网” —— 学生只能打开白名单里的网站，其它一律被拦。\r\n" +
+                "3. 点“解除限制”恢复正常上网。\r\n" +
+                "4. 白名单为空时点“限制上网”等于全部禁止，程序会先弹框确认。\r\n" +
+                "注意：该功能通过系统代理实现，只限制浏览器（Chrome / Edge 等）；\r\n" +
+                "      学生若懂技术（改代理、直填 IP、用别的浏览器）仍可能绕过，属辅助手段。\r\n" +
+                "\r\n" +
                 "【应急】\r\n" +
-                "如果教师端异常无法解除，可以在学生机上按 Ctrl+Alt+Shift+U 手动解除。\r\n" +
+                "如果教师端异常无法解除，可以在学生机上按 Ctrl+Alt+Shift+U 手动解除\r\n" +
+                "（黑屏 / 锁屏 / 上网限制会一起解除）。\r\n" +
                 "建议先在 1~2 台电脑上试通，再全班部署。\r\n" +
                 "\r\n" +
                 "【常见问题】\r\n" +
